@@ -10,7 +10,6 @@ WLX_FEE = 0.0025
 
 TOKEN = os.environ["BOT_TOKEN"].strip()
 CHAT = os.environ["CHAT_ID"].strip()
-EVENT = os.getenv("GITHUB_EVENT_NAME", "")
 STATE = "last_health_hour.txt"
 
 P = "https" + chr(58) + chr(47) + chr(47)
@@ -111,7 +110,7 @@ def run():
 
     h_key = now.strftime("%Y-%m-%d-%H")
     last = open(STATE).read().strip() if os.path.exists(STATE) else ""
-    if EVENT == "workflow_dispatch" or last != h_key:
+    if last != h_key:
         open(STATE, "w").write(h_key)
         tg(f"🟢 <b>گزارش سلامت ساعتی ربات آربیتراژ (سالمم!)</b>\n✅ اتصال به XT و والکس سالم است.\n🪙 ارزهای مشترک: <b>{len(common)}</b> | فرصت‌ها: <b>{len(opps)}</b>\n🕒 ساعت تهران: <b>{now.strftime('%H:%M')}</b>")
 
