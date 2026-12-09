@@ -1,14 +1,22 @@
 import os
+from datetime import datetime, timezone
 import requests
 
 # تنظیمات اصلی ربات
 CAPITAL_USDT = 100.0          # سرمایه پایه به دلار (تتر)
 MIN_NET_PROFIT = 3.0          # حداقل سود خالص برای ارسال هشدار (3 دلار)
 XT_TAKER_FEE = 0.002          # کارمزد خرید اسپات در XT (0.2%)
-WALLEX_TAKER_FEE = 0.0025     # کارمزد فروش اسپات در والکس (0.25% - قابل تغییر بر اساس سطح کاربری)
+WALLEX_TAKER_FEE = 0.0025     # کارمزد فروش اسپات در والکس (0.25%)
 
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
+GITHUB_EVENT_NAME = os.getenv("GITHUB_EVENT_NAME", "")
+
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "en-US,en;q=0.9"
+}
 
 
 def send_telegram(message: str):
@@ -19,10 +27,19 @@ def send_telegram(message: str):
     requests.post(url, json={"chat_id": TELEGRAM_CHAT_ID, "text": message, "parse_mode": "HTML"}, timeout=15)
 
 
+def fetch_json(url: str, source_name: str):
+    resp = requests.get(url, headers=HEADERS, timeout=20)
+    if resp.status_code != 200 or not resp.text.strip():
+        raise RuntimeError(f"{source_name} HTTP {resp.status_code}: {resp.text[:150]}")
+    try:
+        return resp.json()
+    except Exception:
+        raise RuntimeError(f"{source_name} Invalid JSON (HTTP {resp.status_code}): {resp.text[:150]}")
+
+
 def get_wallex_usdt_markets():
     """دریافت لیست بازارهای تتری فعال در والکس"""
-    url = "https://wallex.ir"
-    res = requests.get(url, timeout=15).json()
+    res = fetch_json("https://wallex.ir", "Wallex Markets")
     symbols = res.get("result", {}).get("symbols", {})
     wallex_markets = {}
     for sym, info in symbols.items():
@@ -40,8 +57,7 @@ def get_wallex_usdt_markets():
 
 def get_xt_tickers_and_fees():
     """دریافت قیمت لحظه‌ای فروش (Ask) و کمترین کارمزد برداشت شبکه‌ها در XT"""
-    tickers_url = "https://xt.com"
-    tickers_res = requests.get(tickers_url, timeout=15).json()
+    tickers_res = fetch_json("https://xt.com", "XT Tickers")
     xt_books = {}
     for item in tickers_res.get("result", []):
         sym = item.get("s", "").lower()
@@ -54,9 +70,7 @@ def get_xt_tickers_and_fees():
                     "ask_price": ask_price
                 }
 
-    # دریافت کارمزد برداشت و شبکه‌های فعال از XT
-    curr_url = "https://sapi.xt.com/v4/public/wallet/support/currency"
-    curr_res = requests.get(curr_url, timeout=15).json()
+    curr_res = fetch_json("https://xt.com", "XT Currencies")
     xt_withdraw_info = {}
     for item in curr_res.get("result", []):
         coin = item.get("currency", "").upper()
@@ -66,7 +80,6 @@ def get_xt_tickers_and_fees():
             if c.get("withdrawEnabled") is True and c.get("withdrawFeeAmount") is not None
         ]
         if valid_chains:
-            # انتخاب ارزان‌ترین شبکه انتقال
             cheapest = min(valid_chains, key=lambda x: float(x["withdrawFeeAmount"]))
             xt_withdraw_info[coin] = {
                 "chain": cheapest.get("chain"),
@@ -79,10 +92,7 @@ def get_xt_tickers_and_fees():
 
 def verify_orderbook_depth(coin: str, xt_symbol: str, wallex_symbol: str, withdraw_info: dict):
     """بررسی دقیق دفتر سفارشات (Orderbook) برای اطمینان از نقدشوندگی 100 دلار"""
-    # 1. بررسی عمق فروش (Asks) در XT برای خرید 100 دلار
-    xt_depth = requests.get(
-        f"https://xt.com{xt_symbol}&limit=10", timeout=15
-    ).json()
+    xt_depth = fetch_json(f"https://xt.com{xt_symbol}&limit=10", f"XT Depth {coin}")
     asks = xt_depth.get("result", {}).get("asks", [])
     if not asks:
         return None
@@ -101,13 +111,11 @@ def verify_orderbook_depth(coin: str, xt_symbol: str, wallex_symbol: str, withdr
             remaining_usdt -= level_usdt
 
     if remaining_usdt > 0:
-        return None  # عمق فروش در XT برای 100 دلار کافی نیست
+        return None
 
-    # کسر کارمزد خرید XT
     net_coins_xt = bought_coins * (1 - XT_TAKER_FEE)
     avg_buy_price = CAPITAL_USDT / bought_coins
 
-    # بررسی حداقل برداشت و کسر کارمزد شبکه انتقال
     if net_coins_xt <= withdraw_info["min_withdraw"]:
         return None
 
@@ -115,10 +123,7 @@ def verify_orderbook_depth(coin: str, xt_symbol: str, wallex_symbol: str, withdr
     if arrived_coins_wallex <= 0:
         return None
 
-    # 2. بررسی عمق خرید (Bids) در والکس برای فروش کل کوین‌های رسیده
-    wallex_depth = requests.get(
-        f"https://wallex.ir{wallex_symbol}", timeout=15
-    ).json()
+    wallex_depth = fetch_json(f"https://wallex.ir{wallex_symbol}", f"Wallex Depth {coin}")
     bids = wallex_depth.get("result", {}).get("bid", [])
     if not bids:
         return None
@@ -137,9 +142,8 @@ def verify_orderbook_depth(coin: str, xt_symbol: str, wallex_symbol: str, withdr
             remaining_coins -= q
 
     if remaining_coins > 0:
-        return None  # خریدار کافی در والکس برای کل کوین‌ها وجود ندارد
+        return None
 
-    # کسر کارمزد فروش در والکس
     final_usdt_wallex = gross_usdt_wallex * (1 - WALLEX_TAKER_FEE)
     avg_sell_price = gross_usdt_wallex / arrived_coins_wallex
     net_profit = final_usdt_wallex - CAPITAL_USDT
@@ -161,8 +165,13 @@ def verify_orderbook_depth(coin: str, xt_symbol: str, wallex_symbol: str, withdr
 
 
 def main():
-    wallex_markets = get_wallex_usdt_markets()
-    xt_books, xt_withdraws = get_xt_tickers_and_fees()
+    try:
+        wallex_markets = get_wallex_usdt_markets()
+        xt_books, xt_withdraws = get_xt_tickers_and_fees()
+    except Exception as e:
+        print("Error:", e)
+        send_telegram(f"⚠️ <b>خطا در دریافت اطلاعات از صرافی‌ها (آربیتراژ):</b>\n<code>{e}</code>")
+        return
 
     common_coins = set(wallex_markets.keys()) & set(xt_books.keys()) & set(xt_withdraws.keys())
     opportunities = []
@@ -171,18 +180,19 @@ def main():
         xt_ask = xt_books[coin]["ask_price"]
         wallex_bid = wallex_markets[coin]["bid_price"]
 
-        # فیلتر اولیه سریع: اختلاف قیمت خام باید حداقل 2.5% باشد تا سراغ چک کردن Orderbook برویم
         if wallex_bid > xt_ask * 1.025:
-            opp = verify_orderbook_depth(
-                coin=coin,
-                xt_symbol=xt_books[coin]["symbol"],
-                wallex_symbol=wallex_markets[coin]["symbol"],
-                withdraw_info=xt_withdraws[coin]
-            )
-            if opp:
-                opportunities.append(opp)
+            try:
+                opp = verify_orderbook_depth(
+                    coin=coin,
+                    xt_symbol=xt_books[coin]["symbol"],
+                    wallex_symbol=wallex_markets[coin]["symbol"],
+                    withdraw_info=xt_withdraws[coin]
+                )
+                if opp:
+                    opportunities.append(opp)
+            except Exception as e:
+                print(f"Depth check skipped for {coin}: {e}")
 
-    # مرتب‌سازی از بیشترین سود به کمترین سود
     opportunities.sort(key=lambda x: x["profit"], reverse=True)
 
     for opp in opportunities:
@@ -202,6 +212,17 @@ def main():
             f"✅ <b>سود خالص تخمینی: +{opp['profit']:.2f} USDT ({opp['profit_pct']:.2f}%)</b>"
         )
         send_telegram(msg)
+
+    # ارسال گزارش سلامت ساعتی (در 5 دقیقه اول هر ساعت یا هنگام اجرای دستی)
+    now_utc = datetime.now(timezone.utc)
+    if now_utc.minute < 5 or GITHUB_EVENT_NAME == "workflow_dispatch":
+        health_msg = (
+            f"🟢 <b>گزارش سلامت ساعتی ربات آربیتراژ</b>\n"
+            f"✅ اتصال به گیت‌هاب، صرافی XT و والکس سالم است.\n"
+            f"🪙 تعداد ارزهای مشترک تتری بررسی‌شده: <b>{len(common_coins)}</b> ارز\n"
+            f"🎯 فرصت‌های بالای {MIN_NET_PROFIT:.0f} دلار در این اسکن: <b>{len(opportunities)}</b> مورد"
+        )
+        send_telegram(health_msg)
 
 
 if __name__ == "__main__":
