@@ -17,15 +17,27 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Restore Hourly Health State
+        uses: actions/cache/restore@v4
+        with:
+          path: last_health_hour.txt
+          key: health-state-${{ github.run_id }}
+          restore-keys: |
+            health-state-
+
       - name: Install dependencies
-        run: pip install requests
+        run: pip install requests tzdata
 
       - name: Run Arbitrage Scanner
         env:
-          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
         run: python arbitrage_bot.py
+
+      - name: Save Hourly Health State
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: last_health_hour.txt
+          key: health-state-${{ github.run_id }}
