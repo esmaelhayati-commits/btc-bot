@@ -56,7 +56,6 @@ def get_xt_tickers_and_fees():
                     "ask_price": ask_price
                 }
 
-    # دریافت کارمزد برداشت و شبکه‌های فعال از XT
     curr_url = "https://xt.com"
     curr_res = requests.get(curr_url, timeout=15).json()
     xt_withdraw_info = {}
