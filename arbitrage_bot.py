@@ -4,11 +4,10 @@ from urllib.parse import quote
 from datetime import datetime, timezone
 import requests
 
-# تنظیمات اصلی ربات
-CAPITAL_USDT = 100.0          # سرمایه پایه به دلار (تتر)
-MIN_NET_PROFIT = 3.0          # حداقل سود خالص برای ارسال هشدار (3 دلار)
-XT_TAKER_FEE = 0.002          # کارمزد خرید اسپات در XT (0.2%)
-WALLEX_TAKER_FEE = 0.0025     # کارمزد فروش اسپات در والکس (0.25%)
+CAPITAL_USDT = 100.0
+MIN_NET_PROFIT = 3.0
+XT_TAKER_FEE = 0.002
+WALLEX_TAKER_FEE = 0.0025
 
 RAW_TOKEN = (
     os.getenv("TELEGRAM_TOKEN")
@@ -29,13 +28,12 @@ GITHUB_EVENT_NAME = os.getenv("GITHUB_EVENT_NAME", "")
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
     "Accept": "application/json, text/plain, */*",
-    "Referer": "https://wallex.ir/",
+    "Referer": "https://wallex.ir",
     "Origin": "https://wallex.ir"
 }
 
 
 def get_telegram_send_url():
-    """ساخت آدرس صحیح تلگرام چه توکن خالی باشد چه کل URL در سکرت ذخیره شده باشد"""
     if not RAW_TOKEN:
         return None
     if RAW_TOKEN.startswith("http"):
@@ -61,7 +59,6 @@ def send_telegram(message: str):
 
 
 def fetch_json(url: str, source_name: str, use_relay_fallback: bool = False):
-    """دریافت JSON با قابلیت عبور از محدودیت آی‌پی دیتاسنتر برای صرافی‌های ایرانی"""
     last_error = ""
     candidates = [url]
     if use_relay_fallback:
@@ -86,8 +83,7 @@ def fetch_json(url: str, source_name: str, use_relay_fallback: bool = False):
 
 
 def get_wallex_usdt_markets():
-    """دریافت لیست بازارهای تتری فعال در والکس"""
-    res = fetch_json("https://api.wallex.ir/v1/markets", "Wallex Markets", use_relay_fallback=True)
+    res = fetch_json("https://wallex.ir", "Wallex Markets", use_relay_fallback=True)
     symbols = res.get("result", {}).get("symbols", {})
     wallex_markets = {}
     for sym, info in symbols.items():
@@ -104,7 +100,6 @@ def get_wallex_usdt_markets():
 
 
 def get_xt_tickers_and_fees():
-    """دریافت قیمت لحظه‌ای فروش (Ask) و کمترین کارمزد برداشت شبکه‌ها در XT"""
     tickers_res = fetch_json("https://xt.com", "XT Tickers")
     xt_books = {}
     for item in tickers_res.get("result", []):
@@ -139,7 +134,6 @@ def get_xt_tickers_and_fees():
 
 
 def verify_orderbook_depth(coin: str, xt_symbol: str, wallex_symbol: str, withdraw_info: dict):
-    """بررسی دقیق دفتر سفارشات (Orderbook) برای اطمینان از نقدشوندگی 100 دلار"""
     xt_depth = fetch_json(f"https://xt.com{xt_symbol}&limit=10", f"XT Depth {coin}")
     asks = xt_depth.get("result", {}).get("asks", [])
     if not asks:
@@ -265,9 +259,16 @@ def main():
         )
         send_telegram(msg)
 
-    # ارسال گزارش سلامت ساعتی (در 5 دقیقه اول هر ساعت یا هنگام اجرای دستی)
     now_utc = datetime.now(timezone.utc)
     if now_utc.minute < 5 or GITHUB_EVENT_NAME == "workflow_dispatch":
         health_msg = (
             f"🟢 <b>گزارش سلامت ساعتی ربات آربیتراژ</b>\n"
             f"✅ اتصال به گیت‌هاب، صرافی XT و والکس سالم است.\n"
+            f"🪙 تعداد ارزهای مشترک تتری بررسی‌شده: <b>{len(common_coins)}</b> ارز\n"
+            f"🎯 فرصت‌های بالای {MIN_NET_PROFIT:.0f} دلار در این اسکن: <b>{len(opportunities)}</b> مورد"
+        )
+        send_telegram(health_msg)
+
+
+if __name__ == "__main__":
+    main()
