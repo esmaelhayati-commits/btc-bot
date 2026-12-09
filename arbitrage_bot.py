@@ -5,11 +5,10 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 import requests
 
-# تنظیمات اصلی ربات
-CAPITAL_USDT = 100.0          # سرمایه پایه به دلار (تتر)
-MIN_NET_PROFIT = 3.0          # حداقل سود خالص برای ارسال هشدار (3 دلار)
-XT_TAKER_FEE = 0.002          # کارمزد خرید اسپات در XT (0.2%)
-WALLEX_TAKER_FEE = 0.0025     # کارمزد فروش اسپات در والکس (0.25%)
+CAPITAL_USDT = 100.0
+MIN_NET_PROFIT = 3.0
+XT_TAKER_FEE = 0.002
+WALLEX_TAKER_FEE = 0.0025
 
 BOT_TOKEN = os.environ["BOT_TOKEN"].strip()
 CHAT_ID = os.environ["CHAT_ID"].strip()
@@ -42,7 +41,6 @@ def send_telegram(message: str):
 
 
 def should_send_hourly_health(now_tehran: datetime) -> bool:
-    """بررسی قطعی اینکه آیا در این ساعت پیام سلامت ارسال شده یا خیر"""
     if GITHUB_EVENT_NAME == "workflow_dispatch":
         return True
 
@@ -270,3 +268,9 @@ def main():
             f"🎯 فرصت‌های بالای {MIN_NET_PROFIT:.0f} دلار در این اسکن: <b>{len(opportunities)}</b> مورد\n"
             f"🕒 ساعت به وقت تهران: <b>{now_tehran.strftime('%H:%M')}</b>"
         )
+        send_telegram(health_msg)
+        print(health_msg)
+
+
+if __name__ == "__main__":
+    main()
