@@ -1,29 +1,20 @@
 import os
 import json
 from urllib.parse import quote
-from datetime import datetime, timezone
+from datetime import datetime
+from zoneinfo import ZoneInfo
 import requests
 
-CAPITAL_USDT = 100.0
-MIN_NET_PROFIT = 3.0
-XT_TAKER_FEE = 0.002
-WALLEX_TAKER_FEE = 0.0025
+# تنظیمات اصلی ربات
+CAPITAL_USDT = 100.0          # سرمایه پایه به دلار (تتر)
+MIN_NET_PROFIT = 3.0          # حداقل سود خالص برای ارسال هشدار (3 دلار)
+XT_TAKER_FEE = 0.002          # کارمزد خرید اسپات در XT (0.2%)
+WALLEX_TAKER_FEE = 0.0025     # کارمزد فروش اسپات در والکس (0.25%)
 
-RAW_TOKEN = (
-    os.getenv("TELEGRAM_TOKEN")
-    or os.getenv("TELEGRAM_BOT_TOKEN")
-    or os.getenv("BOT_TOKEN")
-    or ""
-).strip()
-
-TELEGRAM_CHAT_ID = (
-    os.getenv("TELEGRAM_CHAT_ID")
-    or os.getenv("CHAT_ID")
-    or os.getenv("TELEGRAM_ID")
-    or ""
-).strip()
-
+BOT_TOKEN = os.environ["BOT_TOKEN"].strip()
+CHAT_ID = os.environ["CHAT_ID"].strip()
 GITHUB_EVENT_NAME = os.getenv("GITHUB_EVENT_NAME", "")
+STATE_FILE = "last_health_hour.txt"
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
@@ -33,29 +24,39 @@ HEADERS = {
 }
 
 
-def get_telegram_send_url():
-    if not RAW_TOKEN:
-        return None
-    if RAW_TOKEN.startswith("http"):
-        base = RAW_TOKEN.rstrip("/")
-        return base if base.endswith("/sendMessage") else f"{base}/sendMessage"
-    return f"https://telegram.org{RAW_TOKEN}/sendMessage"
-
-
 def send_telegram(message: str):
-    url = get_telegram_send_url()
-    if not url or not TELEGRAM_CHAT_ID:
-        print("Telegram credentials missing:\n", message)
-        return
-    try:
-        resp = requests.post(
-            url,
-            json={"chat_id": TELEGRAM_CHAT_ID, "text": message, "parse_mode": "HTML"},
-            timeout=15
-        )
-        print("Telegram response:", resp.status_code)
-    except Exception as e:
-        print("Telegram send error:", e)
+    url = f"https://telegram.org{BOT_TOKEN}/sendMessage"
+    response = requests.post(
+        url,
+        json={
+            "chat_id": CHAT_ID,
+            "text": message,
+            "parse_mode": "HTML"
+        },
+        timeout=15
+    )
+    response.raise_for_status()
+    result = response.json()
+    if not result.get("ok"):
+        raise ValueError(f"Telegram API error: {result}")
+
+
+def should_send_hourly_health(now_tehran: datetime) -> bool:
+    """بررسی قطعی اینکه آیا در این ساعت پیام سلامت ارسال شده یا خیر"""
+    if GITHUB_EVENT_NAME == "workflow_dispatch":
+        return True
+
+    current_hour_key = now_tehran.strftime("%Y-%m-%d-%H")
+    last_sent = ""
+    if os.path.exists(STATE_FILE):
+        with open(STATE_FILE, "r", encoding="utf-8") as f:
+            last_sent = f.read().strip()
+
+    if last_sent != current_hour_key:
+        with open(STATE_FILE, "w", encoding="utf-8") as f:
+            f.write(current_hour_key)
+        return True
+    return False
 
 
 def fetch_json(url: str, source_name: str, use_relay_fallback: bool = False):
@@ -211,13 +212,14 @@ def verify_orderbook_depth(coin: str, xt_symbol: str, wallex_symbol: str, withdr
 
 
 def main():
+    now_tehran = datetime.now(ZoneInfo("Asia/Tehran"))
     try:
         wallex_markets = get_wallex_usdt_markets()
         xt_books, xt_withdraws = get_xt_tickers_and_fees()
     except Exception as e:
-        print("Error:", e)
-        send_telegram(f"⚠️ <b>خطا در دریافت اطلاعات از صرافی‌ها (آربیتراژ):</b>\n<code>{e}</code>")
-        return
+        err_msg = f"⚠️ <b>خطا در ربات آربیتراژ ({now_tehran.strftime('%H:%M')}):</b>\n<code>{e}</code>"
+        send_telegram(err_msg)
+        raise
 
     common_coins = set(wallex_markets.keys()) & set(xt_books.keys()) & set(xt_withdraws.keys())
     opportunities = []
@@ -255,20 +257,16 @@ def main():
             f"3️⃣ <b>فروش در والکس:</b>\n"
             f"• میانگین قیمت فروش (Bid): <code>{opp['avg_sell']:.6g}</code> USDT\n"
             f"• <b>ارزش نهایی فروش در والکس: {opp['final_usdt']:.2f} USDT</b>\n\n"
-            f"✅ <b>سود خالص تخمینی: +{opp['profit']:.2f} USDT ({opp['profit_pct']:.2f}%)</b>"
+            f"✅ <b>سود خالص تخمینی: +{opp['profit']:.2f} USDT ({opp['profit_pct']:.2f}%)</b>\n"
+            f"🕒 زمان اسکن: {now_tehran.strftime('%H:%M:%S')}"
         )
         send_telegram(msg)
 
-    now_utc = datetime.now(timezone.utc)
-    if now_utc.minute < 5 or GITHUB_EVENT_NAME == "workflow_dispatch":
+    if should_send_hourly_health(now_tehran):
         health_msg = (
-            f"🟢 <b>گزارش سلامت ساعتی ربات آربیتراژ</b>\n"
-            f"✅ اتصال به گیت‌هاب، صرافی XT و والکس سالم است.\n"
+            f"🟢 <b>گزارش سلامت ساعتی ربات آربیتراژ (سالمم!)</b>\n"
+            f"✅ اتصال به گیت‌هاب، صرافی XT و والکس برقرار است.\n"
             f"🪙 تعداد ارزهای مشترک تتری بررسی‌شده: <b>{len(common_coins)}</b> ارز\n"
-            f"🎯 فرصت‌های بالای {MIN_NET_PROFIT:.0f} دلار در این اسکن: <b>{len(opportunities)}</b> مورد"
+            f"🎯 فرصت‌های بالای {MIN_NET_PROFIT:.0f} دلار در این اسکن: <b>{len(opportunities)}</b> مورد\n"
+            f"🕒 ساعت به وقت تهران: <b>{now_tehran.strftime('%H:%M')}</b>"
         )
-        send_telegram(health_msg)
-
-
-if __name__ == "__main__":
-    main()
