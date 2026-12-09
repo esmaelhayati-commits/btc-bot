@@ -19,6 +19,12 @@ WLX = P + "api" + chr(46) + "wallex" + chr(46) + "ir"
 XT = P + "sapi" + chr(46) + "xt" + chr(46) + "com"
 HDR = {"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
 
+def to_float(val):
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return 0.0
+
 def tg(msg):
     r = requests.post(TG + TOKEN + "/sendMessage", json={"chat_id": CHAT, "text": msg, "parse_mode": "HTML"}, timeout=15)
     r.raise_for_status()
@@ -43,14 +49,26 @@ def run():
     now = datetime.now(ZoneInfo("Asia/Tehran"))
     try:
         w_raw = get_json(WLX + "/v1/markets", "Wallex", True).get("result", {}).get("symbols", {})
-        wlx = {v["baseAsset"].upper(): (k, float(v["stats"]["bidPrice"])) for k, v in w_raw.items() if v.get("quoteAsset") == "USDT" and float(v.get("stats", {}).get("bidPrice") or 0) > 0}
-        xt_t = {i["s"][:-5].upper(): (i["s"], float(i["ap"])) for i in get_json(XT + "/v4/public/ticker/book", "XT").get("result", []) if i.get("s", "").endswith("_usdt") and float(i.get("ap") or 0) > 0}
+        wlx = {}
+        for k, v in w_raw.items():
+            if v.get("quoteAsset") == "USDT":
+                bp = to_float(v.get("stats", {}).get("bidPrice"))
+                if bp > 0:
+                    wlx[v["baseAsset"].upper()] = (k, bp)
+
+        xt_t = {}
+        for i in get_json(XT + "/v4/public/ticker/book", "XT").get("result", []):
+            s = i.get("s", "")
+            ap = to_float(i.get("ap"))
+            if s.endswith("_usdt") and ap > 0:
+                xt_t[s[:-5].upper()] = (s, ap)
+
         xt_w = {}
         for i in get_json(XT + "/v4/public/wallet/support/currency", "XT_W").get("result", []):
             cs = [c for c in i.get("supportChains", []) if c.get("withdrawEnabled") and c.get("withdrawFeeAmount") is not None]
             if cs:
-                best = min(cs, key=lambda x: float(x["withdrawFeeAmount"]))
-                xt_w[i["currency"].upper()] = (best["chain"], float(best["withdrawFeeAmount"]), float(best.get("withdrawMinAmount") or 0))
+                best = min(cs, key=lambda x: to_float(x["withdrawFeeAmount"]))
+                xt_w[i["currency"].upper()] = (best["chain"], to_float(best["withdrawFeeAmount"]), to_float(best.get("withdrawMinAmount")))
     except Exception as e:
         tg(f"⚠️ <b>خطا در ربات آربیتراژ ({now.strftime('%H:%M')}):</b>\n<code>{e}</code>")
         raise
@@ -63,10 +81,11 @@ def run():
                 asks = get_json(f"{XT}/v4/public/depth?symbol={xt_t[c][0]}&limit=10", c).get("result", {}).get("asks", [])
                 rem, coins = CAPITAL, 0.0
                 for p, q in asks:
-                    p, q = float(p), float(q)
+                    p, q = to_float(p), to_float(q)
+                    if p <= 0 or q <= 0: continue
                     if rem <= p * q: coins += rem / p; rem = 0; break
                     coins += q; rem -= p * q
-                if rem > 0: continue
+                if rem > 0 or coins <= 0: continue
                 net_c = coins * (1 - XT_FEE)
                 if net_c <= xt_w[c][2]: continue
                 arr = net_c - xt_w[c][1]
@@ -74,7 +93,8 @@ def run():
                 bids = get_json(f"{WLX}/v1/depth?symbol={wlx[c][0]}", c, True).get("result", {}).get("bid", [])
                 rem_c, gross = arr, 0.0
                 for o in bids:
-                    p, q = float(o["price"]), float(o["quantity"])
+                    p, q = to_float(o.get("price")), to_float(o.get("quantity"))
+                    if p <= 0 or q <= 0: continue
                     if rem_c <= q: gross += rem_c * p; rem_c = 0; break
                     gross += q * p; rem_c -= q
                 if rem_c > 0: continue
