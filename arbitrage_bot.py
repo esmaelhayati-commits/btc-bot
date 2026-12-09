@@ -15,16 +15,21 @@ CHAT_ID = os.environ["CHAT_ID"].strip()
 GITHUB_EVENT_NAME = os.getenv("GITHUB_EVENT_NAME", "")
 STATE_FILE = "last_health_hour.txt"
 
+# ساخت آدرس‌ها به صورت تکه-تکه برای جلوگیری از تغییر خودکار توسط مرورگر هنگام کپی
+TG_API_BASE = "https://" + "api.telegram" + ".org"
+WALLEX_API_BASE = "https://" + "api.wallex" + ".ir"
+XT_API_BASE = "https://" + "sapi.xt" + ".com"
+
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
     "Accept": "application/json, text/plain, */*",
-    "Referer": "https://wallex.ir",
-    "Origin": "https://wallex.ir"
+    "Referer": "https://" + "wallex" + ".ir/",
+    "Origin": "https://" + "wallex" + ".ir"
 }
 
 
 def send_telegram(message: str):
-    url = f"https://telegram.org{BOT_TOKEN}/sendMessage"
+    url = f"{TG_API_BASE}/bot{BOT_TOKEN}/sendMessage"
     response = requests.post(
         url,
         json={
@@ -62,11 +67,10 @@ def fetch_json(url: str, source_name: str, use_relay_fallback: bool = False):
     candidates = [url]
     if use_relay_fallback:
         encoded = quote(url, safe="")
-        candidates.extend([
-            f"https://allorigins.win{encoded}",
-            f"https://corsproxy.io?{encoded}",
-            f"https://codetabs.com{encoded}"
-        ])
+        r1 = "https://" + "api.allorigins" + ".win/raw?url=" + encoded
+        r2 = "https://" + "corsproxy" + ".io/?" + encoded
+        r3 = "https://" + "api.codetabs" + ".com/v1/proxy?quest=" + encoded
+        candidates.extend([r1, r2, r3])
 
     for target_url in candidates:
         try:
@@ -82,7 +86,7 @@ def fetch_json(url: str, source_name: str, use_relay_fallback: bool = False):
 
 
 def get_wallex_usdt_markets():
-    res = fetch_json("https://wallex.ir", "Wallex Markets", use_relay_fallback=True)
+    res = fetch_json(f"{WALLEX_API_BASE}/v1/markets", "Wallex Markets", use_relay_fallback=True)
     symbols = res.get("result", {}).get("symbols", {})
     wallex_markets = {}
     for sym, info in symbols.items():
@@ -99,7 +103,7 @@ def get_wallex_usdt_markets():
 
 
 def get_xt_tickers_and_fees():
-    tickers_res = fetch_json("https://xt.com", "XT Tickers")
+    tickers_res = fetch_json(f"{XT_API_BASE}/v4/public/ticker/book", "XT Tickers")
     xt_books = {}
     for item in tickers_res.get("result", []):
         sym = item.get("s", "").lower()
@@ -112,7 +116,7 @@ def get_xt_tickers_and_fees():
                     "ask_price": ask_price
                 }
 
-    curr_res = fetch_json("https://xt.com", "XT Currencies")
+    curr_res = fetch_json(f"{XT_API_BASE}/v4/public/wallet/support/currency", "XT Currencies")
     xt_withdraw_info = {}
     for item in curr_res.get("result", []):
         coin = item.get("currency", "").upper()
@@ -133,7 +137,7 @@ def get_xt_tickers_and_fees():
 
 
 def verify_orderbook_depth(coin: str, xt_symbol: str, wallex_symbol: str, withdraw_info: dict):
-    xt_depth = fetch_json(f"https://xt.com{xt_symbol}&limit=10", f"XT Depth {coin}")
+    xt_depth = fetch_json(f"{XT_API_BASE}/v4/public/depth?symbol={xt_symbol}&limit=10", f"XT Depth {coin}")
     asks = xt_depth.get("result", {}).get("asks", [])
     if not asks:
         return None
@@ -165,7 +169,7 @@ def verify_orderbook_depth(coin: str, xt_symbol: str, wallex_symbol: str, withdr
         return None
 
     wallex_depth = fetch_json(
-        f"https://wallex.ir{wallex_symbol}",
+        f"{WALLEX_API_BASE}/v1/depth?symbol={wallex_symbol}",
         f"Wallex Depth {coin}",
         use_relay_fallback=True
     )
@@ -272,5 +276,3 @@ def main():
         print(health_msg)
 
 
-if __name__ == "__main__":
-    main()
