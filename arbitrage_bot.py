@@ -1,4 +1,6 @@
 import os
+import json
+from urllib.parse import quote
 from datetime import datetime, timezone
 import requests
 
@@ -8,65 +10,91 @@ MIN_NET_PROFIT = 3.0          # حداقل سود خالص برای ارسال �
 XT_TAKER_FEE = 0.002          # کارمزد خرید اسپات در XT (0.2%)
 WALLEX_TAKER_FEE = 0.0025     # کارمزد فروش اسپات در والکس (0.25%)
 
-# شناسایی خودکار نام‌های رایج برای توکن و چت‌آیدی تلگرام در Secrets گیت‌هاب
-TELEGRAM_TOKEN = (
+RAW_TOKEN = (
     os.getenv("TELEGRAM_TOKEN")
     or os.getenv("TELEGRAM_BOT_TOKEN")
     or os.getenv("BOT_TOKEN")
-)
+    or ""
+).strip()
+
 TELEGRAM_CHAT_ID = (
     os.getenv("TELEGRAM_CHAT_ID")
     or os.getenv("CHAT_ID")
     or os.getenv("TELEGRAM_ID")
-)
+    or ""
+).strip()
+
 GITHUB_EVENT_NAME = os.getenv("GITHUB_EVENT_NAME", "")
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-    "Accept": "application/json, text/plain, */*"
+    "Accept": "application/json, text/plain, */*",
+    "Referer": "https://wallex.ir/",
+    "Origin": "https://wallex.ir"
 }
 
 
+def get_telegram_send_url():
+    """ساخت آدرس صحیح تلگرام چه توکن خالی باشد چه کل URL در سکرت ذخیره شده باشد"""
+    if not RAW_TOKEN:
+        return None
+    if RAW_TOKEN.startswith("http"):
+        base = RAW_TOKEN.rstrip("/")
+        return base if base.endswith("/sendMessage") else f"{base}/sendMessage"
+    return f"https://telegram.org{RAW_TOKEN}/sendMessage"
+
+
 def send_telegram(message: str):
-    if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
-        print("Telegram credentials missing! Check GitHub Secrets names.\n", message)
+    url = get_telegram_send_url()
+    if not url or not TELEGRAM_CHAT_ID:
+        print("Telegram credentials missing:\n", message)
         return
-    url = f"https://telegram.org{TELEGRAM_TOKEN}/sendMessage"
-    requests.post(url, json={"chat_id": TELEGRAM_CHAT_ID, "text": message, "parse_mode": "HTML"}, timeout=15)
-
-
-def fetch_json(url: str, source_name: str):
-    resp = requests.get(url, headers=HEADERS, timeout=20)
-    if resp.status_code != 200 or not resp.text.strip():
-        raise RuntimeError(f"{source_name} HTTP {resp.status_code}: {resp.text[:150]}")
     try:
-        return resp.json()
-    except Exception:
-        raise RuntimeError(f"{source_name} Invalid JSON (HTTP {resp.status_code}): {resp.text[:150]}")
+        resp = requests.post(
+            url,
+            json={"chat_id": TELEGRAM_CHAT_ID, "text": message, "parse_mode": "HTML"},
+            timeout=15
+        )
+        print("Telegram response:", resp.status_code)
+    except Exception as e:
+        print("Telegram send error:", e)
+
+
+def fetch_json(url: str, source_name: str, use_relay_fallback: bool = False):
+    """دریافت JSON با قابلیت عبور از محدودیت آی‌پی دیتاسنتر برای صرافی‌های ایرانی"""
+    last_error = ""
+    candidates = [url]
+    if use_relay_fallback:
+        encoded = quote(url, safe="")
+        candidates.extend([
+            f"https://allorigins.win{encoded}",
+            f"https://corsproxy.io?{encoded}",
+            f"https://codetabs.com{encoded}"
+        ])
+
+    for target_url in candidates:
+        try:
+            resp = requests.get(target_url, headers=HEADERS, timeout=20)
+            text = resp.text.strip()
+            if resp.status_code == 200 and text.startswith("{"):
+                return json.loads(text)
+            last_error = f"HTTP {resp.status_code}: {text[:120]}"
+        except Exception as e:
+            last_error = str(e)
+
+    raise RuntimeError(f"{source_name} failed -> {last_error}")
 
 
 def get_wallex_usdt_markets():
-    """دریافت لیست بازارهای تتری فعال در والکس از دامنه بین‌المللی api.wallex.com"""
-    res = fetch_json("https://api.wallex.com/hector/web/v1/markets", "Wallex Markets")
-    result_data = res.get("result", {})
-    markets_raw = result_data.get("markets") if isinstance(result_data, dict) else result_data
-
+    """دریافت لیست بازارهای تتری فعال در والکس"""
+    res = fetch_json("https://api.wallex.ir/v1/markets", "Wallex Markets", use_relay_fallback=True)
+    symbols = res.get("result", {}).get("symbols", {})
     wallex_markets = {}
-    items = markets_raw.values() if isinstance(markets_raw, dict) else (markets_raw or [])
-
-    for info in items:
-        quote = (info.get("quote_asset") or info.get("quoteAsset") or "").upper()
-        if quote == "USDT":
-            base = (info.get("base_asset") or info.get("baseAsset") or "").upper()
-            sym = info.get("symbol") or f"{base}USDT"
-            stats = info.get("stats") or {}
-            bid_price = float(
-                stats.get("bidPrice")
-                or stats.get("bid_price")
-                or info.get("bid_price")
-                or info.get("price")
-                or 0
-            )
+    for sym, info in symbols.items():
+        if info.get("quoteAsset") == "USDT":
+            base = info.get("baseAsset", "").upper()
+            stats = info.get("stats", {})
+            bid_price = float(stats.get("bidPrice") or 0)
             if base and bid_price > 0:
                 wallex_markets[base] = {
                     "symbol": sym,
@@ -143,7 +171,11 @@ def verify_orderbook_depth(coin: str, xt_symbol: str, wallex_symbol: str, withdr
     if arrived_coins_wallex <= 0:
         return None
 
-    wallex_depth = fetch_json(f"https://wallex.com{wallex_symbol}", f"Wallex Depth {coin}")
+    wallex_depth = fetch_json(
+        f"https://wallex.ir{wallex_symbol}",
+        f"Wallex Depth {coin}",
+        use_relay_fallback=True
+    )
     bids = wallex_depth.get("result", {}).get("bid", [])
     if not bids:
         return None
@@ -239,11 +271,3 @@ def main():
         health_msg = (
             f"🟢 <b>گزارش سلامت ساعتی ربات آربیتراژ</b>\n"
             f"✅ اتصال به گیت‌هاب، صرافی XT و والکس سالم است.\n"
-            f"🪙 تعداد ارزهای مشترک تتری بررسی‌شده: <b>{len(common_coins)}</b> ارز\n"
-            f"🎯 فرصت‌های بالای {MIN_NET_PROFIT:.0f} دلار در این اسکن: <b>{len(opportunities)}</b> مورد"
-        )
-        send_telegram(health_msg)
-
-
-if __name__ == "__main__":
-    main()
